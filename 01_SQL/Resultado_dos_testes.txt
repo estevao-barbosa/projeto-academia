@@ -1,9 +1,9 @@
 03_TESTES_CONSTRAINTS - banco ACADEMIA
-Executado em: 30/10/2026
-Ambiente: Microsoft SQL Server 2025 (17.0.1145.4) - Developer Edition (64-bit)
-Cliente: SSMS 22
-Script: 03_TESTES_DE_CONSTRAINTS.sql (pré-requisito: 01_CRIACAO.sql e 02_DADOS.sql) 
-Resultado: 16 testes, todos OK
+Executado em: 25/12/2026
+Ambiente: Microsoft SQL Server 2025 (17.0.1165.4) - Developer Edition (64-bit)
+Cliente: SSMS 22.13.2
+Script: 03_TESTES_CONSTRAINTS.sql (pré-requisito: 01_CRIACAO.sql e 02_DADOS.sql) 
+Resultado: 25 testes, todos OK
 
 -------------------------------------------------------------------------------------
 
@@ -12,6 +12,26 @@ OK: recusado pela constraint onde pagamento atrasado não pode ter multa igual a
 
 (0 linhas afetadas)
 OK: recusado pela constraint onde pagamento feito em dia não pode ter multa maior que 0 
+
+(0 linhas afetadas)
+OK: recusado pela constraint onde cobrança em aberto não pode ter multa maior que 0
+
+(1 linha afetada)
+OK: o banco aceitou cobrança em aberto
+
+(0 linhas afetadas)
+OK: recusado pela constraint onde cobrança em aberto não pode ter valor pago preenchido
+
+(0 linhas afetadas)
+OK: recusado pela constraint onde data de pagamento preenchida não pode ter valor pago nulo
+
+(0 linhas afetadas)
+OK: recusado pela constraint onde valor pago preenchido não pode ser diferente do valor devido
+
+(1 linha afetada)
+
+(0 linhas afetadas)
+OK: recusado pela constraint onde o mesmo aluno não pode ter cobranças duplicadas na mesma data de vencimento
 
 (1 linha afetada)
 
@@ -62,11 +82,25 @@ OK: banco recusou cadastro de aluno que só faz 12 anos amanhã
 (1 linha afetada)
 OK: o banco aceitou cadastro de aluno que está fazendo 12 anos na data atual
 
+(0 linhas afetadas)
+OK: banco recusou que a data de cancelamento fosse anterior a data de matrícula
+
 (1 linha afetada)
+
+(0 linhas afetadas)
+OK: banco recusou que um aluno fizesse dois check-ins na mesma data e horário
 
 (1 linha afetada)
 
 (1 linha afetada)
+OK: o banco aceitou que um aluno fizesse check-in no mesmo horário, mas em datas diferentes
+
+(1 linha afetada)
+
+(1 linha afetada)
+
+(1 linha afetada)
+
 idades retornadas pela view: hoje = 20 | amanhã = 19 | ontem = 20
 OK: aniversário hoje de 20 anos
 OK: aniversário amanhã de 20 anos, atualmente com 19 anos
