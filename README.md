@@ -92,6 +92,8 @@ O `02_DADOS.sql` gera, por padrão (parâmetros no topo do script):
 
 Todos os nomes, CPFs e CNPJs são inventados e seguem um padrão sintético. **Nenhum dado pertence a pessoas ou empresas reais.**
 
+O script de carga foi gerado com apoio de IA, a partir das regras de negócio definidas para o projeto.
+
 > **Os dados são sorteados (`NEWID()`) e as datas são relativas à data de execução.** Por isso, os números retornados pelas consultas mudam a cada carga e não vão coincidir exatamente entre execuções.
 
 ## Testes
