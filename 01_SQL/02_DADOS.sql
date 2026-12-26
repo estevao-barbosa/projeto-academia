@@ -31,12 +31,16 @@
    - Cancelamento voluntario: o aluno sai no fim do ciclo ja pago (sem reembolso).
    - Cancelamento por inadimplencia: o aluno para de pagar e a matricula e cancelada
      @DIAS_CANCELA_INAD dias depois do vencimento nao pago. Quem ainda esta dentro
-     desse prazo continua ativo e inadimplente.
+     desse prazo continua matriculado, mas inadimplente.
+   - Bloqueio por falta de pagamento: passados @DIAS_TOLERANCIA dias do vencimento
+     sem pagar, a entrada e bloqueada (sem check-in) ate o dia do pagamento. Enquanto
+     a cobranca nao e paga, nenhuma nova e gerada: no maximo 1 cobranca vencida por aluno.
    - Troca de plano: parte dos alunos que ficam troca de plano uma vez. As cobrancas
      antigas mantem o plano antigo; ALUNO.ID_PLANO guarda o plano atual.
    - Durante o trancamento nao ha cobranca nem check-in.
    - Check-ins: segunda a sabado, na unidade do aluno, com picos de manha cedo e
-     fim da tarde. A frequencia cai nos 30 dias antes do cancelamento.
+     fim da tarde. A frequencia cai nos 30 dias antes de o aluno cancelar ou
+     parar de pagar.
    - Nao ha transferencia de unidade nesta carga (o SCD tipo 2 do DW e demonstrado
      depois, alterando alunos no OLTP e rodando o ETL novamente).
 
@@ -62,6 +66,7 @@ DECLARE @EQUIP_POR_UNIDADE INT  = 60;
 DECLARE @HOJE              DATE = CAST(GETDATE() AS DATE);
 DECLARE @MESES_HISTORICO   INT          = 36;    -- meses de historico de matriculas ate hoje
 DECLARE @DIAS_CANCELA_INAD INT          = 60;    -- dias sem pagar ate a academia cancelar a matricula
+DECLARE @DIAS_TOLERANCIA   INT          = 5;     -- dias apos o vencimento em que a entrada ainda e liberada
 DECLARE @DIAS_A_VENCER     INT          = 15;    -- cobrancas que vencem nos proximos N dias ja existem
 DECLARE @PCT_MULTA         DECIMAL(4,2) = 0.02;  -- multa por atraso (2%)
 DECLARE @QTD_TRANC_ENC     INT          = 85;    -- trancamentos encerrados
@@ -76,7 +81,7 @@ DROP TABLE IF EXISTS #NUM, #NOMES, #SOBRENOMES, #MARCAS, #MOTIVOS, #PROBLEMAS, #
                      #INSTR_BASE, #PERS_BASE, #GRADE, #EQUIP_BASE, #MANUT_BASE, #MANUT_ABERTA_BASE,
                      #MESES_BASE, #MESES, #AL_RAW, #AL_A, #AL_B, #AL_C, #AL_D, #AL_E, #AL_F,
                      #ALUNO_FINAL, #TRANC_ABERTOS, #TRANC_ENC_BASE, #TRANC_FINAL,
-                     #COB_BASE, #COB_FINAL, #CONT_ATIVOS_BASE, #CONT_ENC_BASE, #CAL, #CHK_BASE;
+                     #COB_BASE, #COB_FINAL, #BLOQUEIO, #CONT_ATIVOS_BASE, #CONT_ENC_BASE, #CAL, #CHK_BASE;
 
 BEGIN TRY
 BEGIN TRANSACTION;
@@ -412,6 +417,7 @@ ORDER BY F.N;
 -- proximas secoes precisam: periodo de permanencia, planos, perfil de pagador e de frequencia.
 --   END_EXCL : primeiro dia em que o aluno ja NAO esta mais na academia
 --   LIM_VENC : vencimentos ate essa data (exclusive) viram cobranca
+--   INI_QUEDA: inicio da queda de frequencia (30 dias antes de cancelar ou de parar de pagar)
 SELECT A.ID_ALUNO, A.ID_UNIDADE, A.DATA_MATRICULA AS MAT, A.DATA_CANCELAMENTO,
        COALESCE(A.DATA_CANCELAMENTO, DATEADD(DAY, 1, @HOJE))                  AS END_EXCL,
        COALESCE(A.DATA_CANCELAMENTO, DATEADD(DAY, @DIAS_A_VENCER + 1, @HOJE)) AS LIM_VENC,
@@ -419,7 +425,10 @@ SELECT A.ID_ALUNO, A.ID_UNIDADE, A.DATA_MATRICULA AS MAT, A.DATA_CANCELAMENTO,
        CASE WHEN F.R_PAGADOR < 70 THEN 1 WHEN F.R_PAGADOR < 92 THEN 2 ELSE 3 END AS PERFIL,
        CASE WHEN F.R_FREQ < 10 THEN 1 WHEN F.R_FREQ < 35 THEN 2 WHEN F.R_FREQ < 65 THEN 3
             WHEN F.R_FREQ < 90 THEN 4 ELSE 5 END AS FREQ,
-       CASE WHEN F.R_TURNO < 35 THEN 1 WHEN F.R_TURNO < 45 THEN 2 ELSE 3 END AS TURNO
+       CASE WHEN F.R_TURNO < 35 THEN 1 WHEN F.R_TURNO < 45 THEN 2 ELSE 3 END AS TURNO,
+       CASE F.SAIDA_EFET
+            WHEN 1 THEN DATEADD(DAY, -30, A.DATA_CANCELAMENTO)
+            WHEN 2 THEN DATEADD(DAY, -30, DATEADD(MONTH, F.K * F.PER1, F.MAT)) END AS INI_QUEDA
 INTO #ALUNO_FINAL
 FROM ALUNO AS A
 JOIN #AL_F AS F ON F.CPF = A.CPF_ALUNO;
@@ -477,7 +486,7 @@ ORDER BY T.ID_ALUNO;
 --    cancelamento (ou ate @DIAS_A_VENCER dias a frente, para quem segue ativo).
 --    Plano 1 vale ate a troca; depois da troca vale o plano 2.
 --    Nao ha cobranca com vencimento dentro de um trancamento.
---    Quem para de pagar (saida 2) nao paga do ciclo K em diante.
+--    Quem para de pagar (saida 2) nao paga o ciclo K, e depois dele nao ha nova cobranca.
 --    Cobranca cuja data de pagamento sorteada cai depois de hoje fica em aberto.
 -- ---------------------------------------------------------------------------
 SELECT X.ID_ALUNO, X.SEG, X.CICLO, X.VENC, X.ID_PLANO, X.VALOR, X.PERFIL, X.SAIDA_EFET, X.K,
@@ -501,7 +510,8 @@ FROM (
     WHERE F.DATA_TROCA IS NOT NULL
       AND DATEADD(MONTH, CI.CICLO * F.PER2, F.DATA_TROCA) < F.LIM_VENC
 ) AS X
-WHERE NOT EXISTS (SELECT 1 FROM #TRANC_FINAL AS T
+WHERE NOT (X.SAIDA_EFET = 2 AND X.CICLO > X.K)
+  AND NOT EXISTS (SELECT 1 FROM #TRANC_FINAL AS T
                   WHERE T.ID_ALUNO = X.ID_ALUNO
                     AND X.VENC >= T.INI
                     AND (T.FIM IS NULL OR X.VENC < T.FIM));
@@ -511,7 +521,7 @@ SELECT Y.ID_ALUNO, Y.ID_PLANO, Y.VALOR, Y.VENC,
 INTO #COB_FINAL
 FROM (
     SELECT B.ID_ALUNO, B.ID_PLANO, B.VALOR, B.VENC,
-           CASE WHEN B.SAIDA_EFET = 2 AND B.SEG = 1 AND B.CICLO >= B.K THEN NULL
+           CASE WHEN B.SAIDA_EFET = 2 AND B.SEG = 1 AND B.CICLO = B.K THEN NULL
                 WHEN B.SEG = 1 AND B.CICLO = 0 THEN B.VENC
                 WHEN B.SORTEIO < CASE B.PERFIL WHEN 1 THEN 0 WHEN 2 THEN 20 ELSE 60 END
                      THEN DATEADD(DAY, B.ATRASO, B.VENC)
@@ -695,10 +705,11 @@ JOIN #PROBLEMAS     AS P ON P.RN = B.IDX_PROB;
 --     e sorteia se ele foi treinar. Regras:
 --       - segunda a sabado, sempre na unidade do aluno, no maximo 1 por dia
 --       - nunca durante um trancamento
+--       - nunca com a entrada bloqueada por falta de pagamento (tabela #BLOQUEIO)
 --       - cada aluno tem um perfil de frequencia (1 a 5 vezes por semana)
 --         e um turno preferido (manha, almoco ou noite); 20% das vezes vai em outro turno
 --       - a frequencia varia com o mes (janeiro forte, julho e dezembro fracos)
---       - nos 30 dias antes do cancelamento a frequencia cai (so ~35% do normal)
+--       - nos 30 dias antes de cancelar ou parar de pagar a frequencia cai (~35% do normal)
 --       - sabado so de manha (08:00 a 11:59)
 -- ---------------------------------------------------------------------------
 -- Calendario: um dia por linha. DOW: 0 = segunda ... 5 = sabado, 6 = domingo
@@ -716,6 +727,16 @@ FROM (
     WHERE DATEADD(DAY, N.N - 1, @PRIMEIRO_MES) <= @HOJE
 ) AS X;
 
+-- Bloqueios: de INI (primeiro dia apos a tolerancia) ate FIM (exclusive: no dia do
+-- pagamento o aluno ja entra). FIM nulo = nao pagou, continua bloqueado.
+SELECT C.ID_ALUNO,
+       DATEADD(DAY, @DIAS_TOLERANCIA + 1, C.VENC) AS INI,
+       C.DATA_PAG AS FIM
+INTO #BLOQUEIO
+FROM #COB_FINAL AS C
+WHERE DATEADD(DAY, @DIAS_TOLERANCIA + 1, C.VENC) <= @HOJE
+  AND (C.DATA_PAG IS NULL OR C.DATA_PAG > DATEADD(DAY, @DIAS_TOLERANCIA + 1, C.VENC));
+
 -- Etapa 1: sorteia quais dias cada aluno foi treinar (probabilidade em "por mil")
 SELECT F.ID_ALUNO, F.ID_UNIDADE, C.DT, C.DOW, F.TURNO,
        ABS(CHECKSUM(NEWID()) % 100)    AS R_PREF,
@@ -729,10 +750,13 @@ WHERE C.DOW <= 5
                   WHERE T.ID_ALUNO = F.ID_ALUNO
                     AND C.DT >= T.INI
                     AND (T.FIM IS NULL OR C.DT < T.FIM))
+  AND NOT EXISTS (SELECT 1 FROM #BLOQUEIO AS BL
+                  WHERE BL.ID_ALUNO = F.ID_ALUNO
+                    AND C.DT >= BL.INI
+                    AND (BL.FIM IS NULL OR C.DT < BL.FIM))
   AND ABS(CHECKSUM(NEWID()) % 1000) <
       (F.FREQ * 1000 / 6) * C.SAZ / 100
-      * CASE WHEN F.DATA_CANCELAMENTO IS NOT NULL
-                  AND C.DT >= DATEADD(DAY, -30, F.DATA_CANCELAMENTO) THEN 35 ELSE 100 END / 100;
+      * CASE WHEN C.DT >= F.INI_QUEDA THEN 35 ELSE 100 END / 100;
 
 -- Etapa 2: escolhe o horario. Turnos: 1 = 06:00-08:59, 2 = 11:30-13:29, 3 = 17:30-20:59
 INSERT INTO CHECKIN (ID_ALUNO, ID_UNIDADE, DATA_CHECKIN, HORARIO_CHECKIN)
@@ -831,6 +855,21 @@ FROM CHECKIN AS C
 JOIN TRANCAMENTO AS T ON T.ID_ALUNO = C.ID_ALUNO
 WHERE C.DATA_CHECKIN >= T.DATA_INICIO_TRANCAMENTO
   AND (T.DATA_FIM_TRANCAMENTO IS NULL OR C.DATA_CHECKIN < T.DATA_FIM_TRANCAMENTO)
+UNION ALL
+SELECT 'Check-in com entrada bloqueada por falta de pagamento', COUNT(*)
+FROM CHECKIN AS C
+JOIN PAGAMENTO AS P ON P.ID_ALUNO = C.ID_ALUNO
+WHERE C.DATA_CHECKIN > DATEADD(DAY, @DIAS_TOLERANCIA, P.DATA_DE_VENCIMENTO)
+  AND (P.DATA_DE_PAGAMENTO IS NULL OR C.DATA_CHECKIN < P.DATA_DE_PAGAMENTO)
+UNION ALL
+SELECT 'Aluno com mais de uma cobranca vencida e nao paga', COUNT(*)
+FROM (
+    SELECT ID_ALUNO
+    FROM PAGAMENTO
+    WHERE DATA_DE_PAGAMENTO IS NULL AND DATA_DE_VENCIMENTO < @HOJE
+    GROUP BY ID_ALUNO
+    HAVING COUNT(*) > 1
+) AS X
 UNION ALL
 SELECT 'Cobranca com vencimento durante trancamento', COUNT(*)
 FROM PAGAMENTO AS P
